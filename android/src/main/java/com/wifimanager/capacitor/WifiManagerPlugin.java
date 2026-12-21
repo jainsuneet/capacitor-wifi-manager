@@ -13,8 +13,6 @@ import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
 
-import androidx.annotation.NonNull;
-
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -23,8 +21,6 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-
-import org.json.JSONException;
 
 import java.util.List;
 
@@ -112,7 +108,7 @@ public class WifiManagerPlugin extends Plugin {
         activeSsid = ssid;
         activeNetworkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
-            public void onAvailable(@NonNull Network network) {
+            public void onAvailable(Network network) {
                 JSObject result = new JSObject();
                 result.put("ssid", ssid);
                 call.resolve(result);
@@ -258,12 +254,7 @@ public class WifiManagerPlugin extends Plugin {
             network.put("level", scanResult.level);
             network.put("frequency", scanResult.frequency);
             network.put("capabilities", scanResult.capabilities);
-            try {
-                networks.put(network);
-            } catch (JSONException exception) {
-                call.reject("Unable to serialize Wi-Fi scan results", "SCAN_FAILED");
-                return;
-            }
+            networks.put(network);
         }
         JSObject result = new JSObject();
         result.put("networks", networks);
