@@ -7,4 +7,5 @@
 /dist/
 /android/build/
 /ios/.build/
+/ios/Package.resolved
 .idea/

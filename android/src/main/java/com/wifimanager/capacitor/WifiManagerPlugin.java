@@ -3,6 +3,8 @@ package com.wifimanager.capacitor;
 import android.Manifest;
 import android.content.Context;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
@@ -12,6 +14,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
+import android.os.SystemClock;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -22,7 +25,15 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.URL;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(
     name = "WifiManager",
@@ -38,13 +49,55 @@ public class WifiManagerPlugin extends Plugin {
     private ConnectivityManager connectivityManager;
     private WifiManager wifiManager;
     private ConnectivityManager.NetworkCallback activeNetworkCallback;
+    private ConnectivityManager.NetworkCallback wifiNetworkCallback;
+    private volatile Network activeNetwork;
     private String activeSsid;
+    private Boolean lastWifiConnected;
+    private final Set<Network> observedWifiNetworks = ConcurrentHashMap.newKeySet();
+    private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
 
     @Override
     public void load() {
         Context context = getContext().getApplicationContext();
         connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         wifiManager = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+
+        Network active = connectivityManager.getActiveNetwork();
+        NetworkCapabilities capabilities = active == null ? null : connectivityManager.getNetworkCapabilities(active);
+        if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            observedWifiNetworks.add(active);
+        }
+        lastWifiConnected = !observedWifiNetworks.isEmpty();
+
+        NetworkRequest request = new NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build();
+        wifiNetworkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                observedWifiNetworks.add(network);
+                setWifiConnectionState(true);
+            }
+
+            @Override
+            public void onLost(Network network) {
+                observedWifiNetworks.remove(network);
+                Network current = connectivityManager.getActiveNetwork();
+                NetworkCapabilities currentCapabilities = current == null ? null : connectivityManager.getNetworkCapabilities(current);
+                boolean connected = !observedWifiNetworks.isEmpty() ||
+                    (currentCapabilities != null && currentCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI));
+                setWifiConnectionState(connected);
+            }
+        };
+        connectivityManager.registerNetworkCallback(request, wifiNetworkCallback);
+    }
+
+    private void setWifiConnectionState(boolean connected) {
+        if (lastWifiConnected != null && lastWifiConnected == connected) return;
+        lastWifiConnected = connected;
+        JSObject event = new JSObject();
+        event.put("connected", connected);
+        notifyListeners("wifiConnectionChange", event);
     }
 
     @PluginMethod
@@ -74,20 +127,30 @@ public class WifiManagerPlugin extends Plugin {
         }
 
         String password = call.getString("password");
+        boolean wpa3 = Boolean.TRUE.equals(call.getBoolean("isWPA3", false));
+        boolean wep = Boolean.TRUE.equals(call.getBoolean("isWEP", false));
         boolean hidden = Boolean.TRUE.equals(call.getBoolean("isHiddenSSID", false));
+        if (wpa3 && (wep || password == null || password.isEmpty())) {
+            call.reject("WPA3 requires a passphrase and cannot be combined with WEP", "INVALID_AUTH_TYPE");
+            return;
+        }
+        if (wpa3 && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            call.reject("WPA3 is not supported by this Android version", "UNSUPPORTED_AUTH_TYPE");
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (Boolean.TRUE.equals(call.getBoolean("isWEP", false))) {
+            if (wep) {
                 call.reject("WEP networks are not supported by Android's modern Wi-Fi request API", "UNSUPPORTED_AUTH_TYPE");
                 return;
             }
-            connectWithSpecifier(call, ssid, password, hidden);
+            connectWithSpecifier(call, ssid, password, hidden, wpa3);
             return;
         }
 
         connectWithLegacyConfiguration(call, ssid, password);
     }
 
-    private void connectWithSpecifier(PluginCall call, String ssid, String password, boolean hidden) {
+    private void connectWithSpecifier(PluginCall call, String ssid, String password, boolean hidden, boolean wpa3) {
         WifiNetworkSpecifier.Builder specifierBuilder = new WifiNetworkSpecifier.Builder().setSsid(ssid);
         specifierBuilder.setIsHiddenSsid(hidden);
         if (password != null && !password.isEmpty()) {
@@ -95,7 +158,11 @@ public class WifiManagerPlugin extends Plugin {
                 call.reject("WPA2 password must be between 8 and 63 characters", "INVALID_PASSWORD");
                 return;
             }
-            specifierBuilder.setWpa2Passphrase(password);
+            if (wpa3) {
+                specifierBuilder.setWpa3Passphrase(password);
+            } else {
+                specifierBuilder.setWpa2Passphrase(password);
+            }
         }
 
         disconnectActiveRequest();
@@ -109,6 +176,7 @@ public class WifiManagerPlugin extends Plugin {
         activeNetworkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
+                activeNetwork = network;
                 JSObject result = new JSObject();
                 result.put("ssid", ssid);
                 call.resolve(result);
@@ -118,6 +186,11 @@ public class WifiManagerPlugin extends Plugin {
             public void onUnavailable() {
                 call.reject("Android could not connect to the requested Wi-Fi network", "CONNECT_FAILED");
                 disconnectActiveRequest();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                if (network.equals(activeNetwork)) activeNetwork = null;
             }
         };
 
@@ -177,6 +250,7 @@ public class WifiManagerPlugin extends Plugin {
             activeNetworkCallback = null;
             activeSsid = null;
         }
+        activeNetwork = null;
     }
 
     @PluginMethod
@@ -201,6 +275,87 @@ public class WifiManagerPlugin extends Plugin {
         JSObject result = new JSObject();
         result.put("bssid", info.getBSSID());
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getWifiInfo(PluginCall call) {
+        Network network = activeNetwork;
+        if (network == null) {
+            Network current = connectivityManager.getActiveNetwork();
+            NetworkCapabilities capabilities = current == null ? null : connectivityManager.getNetworkCapabilities(current);
+            if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) network = current;
+        }
+        LinkProperties properties = network == null ? null : connectivityManager.getLinkProperties(network);
+        if (properties != null) {
+            for (LinkAddress linkAddress : properties.getLinkAddresses()) {
+                if (!(linkAddress.getAddress() instanceof Inet4Address)) continue;
+                int prefix = linkAddress.getPrefixLength();
+                int mask = prefix == 0 ? 0 : 0xffffffff << (32 - prefix);
+                String subnet = String.format(
+                    java.util.Locale.US,
+                    "%d.%d.%d.%d",
+                    (mask >>> 24) & 255,
+                    (mask >>> 16) & 255,
+                    (mask >>> 8) & 255,
+                    mask & 255
+                );
+                JSObject result = new JSObject();
+                result.put("ip", linkAddress.getAddress().getHostAddress());
+                result.put("subnet", subnet);
+                call.resolve(result);
+                return;
+            }
+        }
+        call.reject("No IPv4 information is available for Wi-Fi", "NETWORK_INFO_UNAVAILABLE");
+    }
+
+    @PluginMethod
+    public void checkInternetAccess(PluginCall call) {
+        String value = call.getString("url");
+        final URL url;
+        try {
+            url = new URL(value);
+            if (!("http".equalsIgnoreCase(url.getProtocol()) || "https".equalsIgnoreCase(url.getProtocol())) || url.getHost().isEmpty()) {
+                call.reject("A valid HTTP or HTTPS URL is required", "INVALID_URL");
+                return;
+            }
+        } catch (Exception exception) {
+            call.reject("A valid HTTP or HTTPS URL is required", "INVALID_URL");
+            return;
+        }
+
+        int timeoutMs = Math.max(100, Math.min(call.getInt("timeoutMs", 5000), 30000));
+        networkExecutor.execute(() -> {
+            long startedAt = SystemClock.elapsedRealtime();
+            HttpURLConnection connection = null;
+            try {
+                Network network = activeNetwork;
+                if (network == null) {
+                    Network current = connectivityManager.getActiveNetwork();
+                    NetworkCapabilities capabilities = current == null ? null : connectivityManager.getNetworkCapabilities(current);
+                    if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) network = current;
+                }
+                connection = (HttpURLConnection) (network == null ? url.openConnection() : network.openConnection(url));
+                connection.setRequestMethod("HEAD");
+                connection.setConnectTimeout(timeoutMs);
+                connection.setReadTimeout(timeoutMs);
+                connection.setInstanceFollowRedirects(true);
+                connection.setUseCaches(false);
+                int statusCode = connection.getResponseCode();
+                JSObject result = new JSObject();
+                result.put("reachable", statusCode >= 200 && statusCode < 600);
+                result.put("statusCode", statusCode);
+                result.put("durationMs", SystemClock.elapsedRealtime() - startedAt);
+                call.resolve(result);
+            } catch (IOException exception) {
+                JSObject result = new JSObject();
+                result.put("reachable", false);
+                result.put("durationMs", SystemClock.elapsedRealtime() - startedAt);
+                call.resolve(result);
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
     }
 
     @SuppressWarnings("deprecation")
@@ -244,9 +399,10 @@ public class WifiManagerPlugin extends Plugin {
 
     @SuppressWarnings("deprecation")
     private void resolveScanResults(PluginCall call) {
-        wifiManager.startScan();
+        boolean scanRequested = wifiManager.startScan();
         List<ScanResult> scanResults = wifiManager.getScanResults();
         JSArray networks = new JSArray();
+        long nowMicros = SystemClock.elapsedRealtimeNanos() / 1000;
         for (ScanResult scanResult : scanResults) {
             JSObject network = new JSObject();
             network.put("SSID", scanResult.SSID);
@@ -254,10 +410,12 @@ public class WifiManagerPlugin extends Plugin {
             network.put("level", scanResult.level);
             network.put("frequency", scanResult.frequency);
             network.put("capabilities", scanResult.capabilities);
+            network.put("ageMs", Math.max(0, (nowMicros - scanResult.timestamp) / 1000));
             networks.put(network);
         }
         JSObject result = new JSObject();
         result.put("networks", networks);
+        result.put("scanRequested", scanRequested);
         call.resolve(result);
     }
 
@@ -275,6 +433,15 @@ public class WifiManagerPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         disconnectActiveRequest();
+        if (wifiNetworkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(wifiNetworkCallback);
+            } catch (IllegalArgumentException ignored) {
+                // The system may already have removed the callback.
+            }
+            wifiNetworkCallback = null;
+        }
+        networkExecutor.shutdownNow();
         super.handleOnDestroy();
     }
 }

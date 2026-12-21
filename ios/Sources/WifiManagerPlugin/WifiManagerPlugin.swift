@@ -1,8 +1,15 @@
 import Capacitor
+import Darwin
+import Foundation
+import Network
 import NetworkExtension
 
 @objc(WifiManagerPlugin)
 public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
+    private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private let wifiPathQueue = DispatchQueue(label: "WifiManagerPlugin.path-monitor")
+    private var lastWifiConnected: Bool?
+
     public let identifier = "WifiManagerPlugin"
     public let jsName = "WifiManager"
     public let pluginMethods: [CAPPluginMethod] = [
@@ -10,11 +17,29 @@ public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "disconnect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getConnectedSSID", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getConnectedBSSID", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getWifiInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isWifiEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "scan", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "checkInternetAccess", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "iOSConnectNetwork", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "iOSDisconnectNetwork", returnType: CAPPluginReturnPromise)
     ]
+
+    public override func load() {
+        super.load()
+        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let connected = path.status == .satisfied
+            guard self.lastWifiConnected != connected else { return }
+            self.lastWifiConnected = connected
+            self.notifyListeners("wifiConnectionChange", data: ["connected": connected])
+        }
+        wifiPathMonitor.start(queue: wifiPathQueue)
+    }
+
+    deinit {
+        wifiPathMonitor.cancel()
+    }
 
     @objc func connect(_ call: CAPPluginCall) {
         applyConfiguration(call)
@@ -27,6 +52,10 @@ public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
     private func applyConfiguration(_ call: CAPPluginCall) {
         guard let ssid = call.getString("ssid"), !ssid.isEmpty else {
             call.reject("SSID is required", "SSID_REQUIRED")
+            return
+        }
+        if call.getBool("isWPA3") == true {
+            call.reject("Explicit WPA3 mode selection is only supported on Android", "UNSUPPORTED_AUTH_TYPE")
             return
         }
 
@@ -85,6 +114,71 @@ public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getConnectedBSSID(_ call: CAPPluginCall) {
         fetchCurrentNetwork(call, key: "bssid")
+    }
+
+    @objc func getWifiInfo(_ call: CAPPluginCall) {
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces) == 0, let firstInterface = interfaces else {
+            call.reject("Unable to read Wi-Fi interface information", "NETWORK_INFO_UNAVAILABLE")
+            return
+        }
+        defer { freeifaddrs(interfaces) }
+
+        var currentInterface: UnsafeMutablePointer<ifaddrs>? = firstInterface
+        while let interface = currentInterface {
+            currentInterface = interface.pointee.ifa_next
+            guard String(cString: interface.pointee.ifa_name) == "en0",
+                  let address = interface.pointee.ifa_addr,
+                  let netmask = interface.pointee.ifa_netmask,
+                  address.pointee.sa_family == sa_family_t(AF_INET),
+                  netmask.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+
+            let ip = ipv4String(address)
+            let subnet = ipv4String(netmask)
+            call.resolve(["ip": ip, "subnet": subnet])
+            return
+        }
+        call.reject("No IPv4 information is available for Wi-Fi", "NETWORK_INFO_UNAVAILABLE")
+    }
+
+    private func ipv4String(_ address: UnsafeMutablePointer<sockaddr>) -> String {
+        let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+            UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+        }
+        return "\((value >> 24) & 255).\((value >> 16) & 255).\((value >> 8) & 255).\(value & 255)"
+    }
+
+    @objc func checkInternetAccess(_ call: CAPPluginCall) {
+        guard let value = call.getString("url"),
+              let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              url.host != nil else {
+            call.reject("A valid HTTP or HTTPS URL is required", "INVALID_URL")
+            return
+        }
+
+        let timeoutMs = min(max(call.getInt("timeoutMs") ?? 5000, 100), 30000)
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = Double(timeoutMs) / 1000
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let startedAt = ProcessInfo.processInfo.systemUptime
+
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            let durationMs = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+            var result: [String: Any] = [
+                "reachable": statusCode != nil,
+                "durationMs": durationMs
+            ]
+            if let statusCode {
+                result["statusCode"] = statusCode
+            }
+            call.resolve(result)
+        }.resume()
     }
 
     private func fetchCurrentNetwork(_ call: CAPPluginCall, key: String) {

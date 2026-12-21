@@ -63,6 +63,7 @@ await WifiManager.connect({
   ssid: 'Office Wi-Fi',
   password: 'correct-horse-battery',
   isHiddenSSID: false,
+  isWPA3: false,
   joinOnce: false
 });
 ```
@@ -72,10 +73,13 @@ await WifiManager.connect({
 | `ssid` | `string` | Required network name. |
 | `password` | `string` | Optional passphrase. Omit for an open network. |
 | `isWEP` | `boolean` | Use WEP authentication where the platform supports it. |
+| `isWPA3` | `boolean` | Explicitly request WPA3-Personal on Android 10 and later. iOS does not expose explicit security-mode selection. |
 | `isHiddenSSID` | `boolean` | Marks an Android network as hidden. |
 | `joinOnce` | `boolean` | iOS only. Do not persist the hotspot configuration after the session. Defaults to `false`. |
 
 Android 10 and later display the system Wi-Fi request prompt and create an app-scoped network request. A successful result does not mean the network has internet access, and it does not add a network that other apps can use. Android 9 and earlier use the legacy Wi-Fi configuration API.
+
+WPA3 selection is supported on Android 10 and later and requires a passphrase. iOS does not expose explicit security-mode selection through this API; setting `isWPA3` on iOS rejects with `UNSUPPORTED_AUTH_TYPE`.
 
 ### `disconnect({ ssid })`
 
@@ -93,13 +97,40 @@ Resolves with `{ ssid }` when the current network name is available. The operati
 
 Resolves with `{ bssid }` when the current access point identifier is available. Android or iOS may redact this value for privacy.
 
+### `getWifiInfo()`
+
+Resolves with `{ ip, subnet }` for the current Wi-Fi IPv4 interface. `subnet` is the IPv4 netmask, for example `255.255.255.0`. It rejects with `NETWORK_INFO_UNAVAILABLE` when no Wi-Fi IPv4 address is available.
+
 ### `isWifiEnabled()`
 
 Android only. Resolves with `{ enabled: boolean }` indicating the Wi-Fi radio state. iOS does not expose a public API for querying this state and rejects with code `UNSUPPORTED`.
 
-### `scan()`
+### `checkInternetAccess({ url, timeoutMs? })`
 
-Android only. Requests location permission if needed, asks Android to refresh scan results, then resolves with `{ networks }`. A scan result has this shape:
+Sends a `HEAD` request to the supplied HTTP or HTTPS URL and resolves with `{ reachable, statusCode?, durationMs }`. Any HTTP response means the endpoint is reachable; a network or timeout error resolves with `reachable: false`. The default timeout is 5000 ms, clamped to 100–30000 ms. This checks only the supplied endpoint, not general internet access. Android uses the active app-scoped Wi-Fi network when available; iOS uses the operating system's selected route.
+
+```ts
+const result = await WifiManager.checkInternetAccess({
+  url: 'https://example.com/health',
+  timeoutMs: 3000
+});
+```
+
+### `addListener('wifiConnectionChange', listener)`
+
+Receives `{ connected }` when the operating system reports a Wi-Fi connectivity transition. Remove the listener with the returned handle's `remove()` method. The event reports connectivity changes, not SSID identity; use `getConnectedSSID()` when that value is available.
+
+```ts
+const listener = await WifiManager.addListener('wifiConnectionChange', ({ connected }) => {
+  console.log('Wi-Fi connected:', connected);
+});
+
+await listener.remove();
+```
+
+### `scan()` (Android only)
+
+Requests location permission if needed, asks Android to refresh scan results, then resolves with `{ networks, scanRequested }`. Android may throttle scans; `scanRequested` reports whether the refresh request was accepted, not whether fresh results have arrived. Each result includes `ageMs`, the age of that cached or refreshed result when returned. A scan result has this shape:
 
 ```ts
 interface WifiNetwork {
@@ -108,10 +139,11 @@ interface WifiNetwork {
   level?: number;        // Signal strength in dBm
   frequency?: number;    // Frequency in MHz
   capabilities?: string; // Security and authentication capabilities
+  ageMs?: number;        // Age of the result in milliseconds
 }
 ```
 
-Android controls scan frequency and may return cached results. This method does not guarantee that the returned list came from a newly completed scan. iOS does not provide a public API for scanning nearby Wi-Fi networks and rejects with code `UNSUPPORTED`.
+Android controls scan frequency and may return cached results. `ageMs` is measured using the device's elapsed clock, not wall-clock time. iOS does not provide a public API for scanning nearby Wi-Fi networks and rejects with code `UNSUPPORTED`.
 
 ### iOS compatibility aliases
 
@@ -128,7 +160,7 @@ The plugin declares `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE`, and `ACCESS_NETWOR
 
 The user can deny or revoke these permissions at any time. Android also applies scan throttling, so repeated calls may return the same cached results.
 
-Android 10 and later restrict Wi-Fi configuration management. This plugin uses `WifiNetworkSpecifier` for an app-scoped connection; it cannot silently save, enumerate, or manage arbitrary networks, toggle the Wi-Fi radio, or bind every app's traffic to the requested network. WEP is available only through the legacy connection path on Android 9 and earlier; the modern request API does not support WEP.
+Android 10 and later restrict Wi-Fi configuration management. This plugin uses `WifiNetworkSpecifier` for an app-scoped connection; it cannot silently save, enumerate, or manage arbitrary networks, toggle the Wi-Fi radio, or bind every app's traffic to the requested network. WPA3 selection is available on Android 10 and later. WEP is available only through the legacy connection path on Android 9 and earlier; the modern request API does not support WEP.
 
 ### iOS
 
@@ -139,7 +171,9 @@ In the iOS app target's Signing & Capabilities, enable:
 
 Apple may require Location Services and location authorization before current network details are returned. The plugin cannot grant these capabilities or permissions on behalf of the containing app.
 
-iOS does not expose public APIs for scanning nearby networks or reading or changing Wi-Fi radio state. `scan()` and `isWifiEnabled()` therefore reject with `UNSUPPORTED` on iOS.
+iOS does not expose public APIs for scanning nearby networks or reading or changing Wi-Fi radio state. `scan()` and `isWifiEnabled()` therefore reject with `UNSUPPORTED` on iOS. The operating system handles security negotiation for ordinary passphrase-based connections; the plugin cannot force WPA3 mode.
+
+`getWifiInfo()` reports the IPv4 address and netmask of the Wi-Fi interface when available. `checkInternetAccess()` checks the supplied endpoint over the system-selected route. iOS does not expose explicit WPA3 mode selection through this plugin; leave `isWPA3` unset to let the system choose a supported network configuration.
 
 ## Errors
 
@@ -149,7 +183,8 @@ Catch rejected promises and inspect the Capacitor error's `code` and `message` p
 | --- | --- |
 | `SSID_REQUIRED` | The SSID was missing or empty. |
 | `INVALID_PASSWORD` | The supplied password does not meet the platform's WPA requirements. |
-| `UNSUPPORTED_AUTH_TYPE` | The requested authentication type is unavailable on this Android version. |
+| `UNSUPPORTED_AUTH_TYPE` | The platform or Android version cannot honor the requested authentication mode. |
+| `INVALID_AUTH_TYPE` | WPA3 was requested without a passphrase or together with WEP on Android. |
 | `PERMISSION_DENIED` | A required Android permission was denied. |
 | `CONNECT_FAILED` | The platform could not complete the connection request. |
 | `SSID_UNAVAILABLE` / `BSSID_UNAVAILABLE` | The current network identifier is unavailable or hidden by the OS. |
@@ -160,11 +195,11 @@ Error messages and availability can vary by OS version and device policy. A reso
 
 ## TypeScript
 
-The package exports `WifiManagerPlugin`, `ConnectOptions`, `NetworkIdentifier`, `WifiNetwork`, and `WifiInfo` types:
+The package exports `WifiManagerPlugin`, `ConnectOptions`, `NetworkIdentifier`, `WifiNetwork`, `WifiInfo`, `WifiConnectionChange`, `InternetCheckOptions`, and `InternetCheckResult` types:
 
 ```ts
 import { WifiManager } from 'capacitor-wifi-manager';
-import type { ConnectOptions, WifiNetwork } from 'capacitor-wifi-manager';
+import type { ConnectOptions, WifiConnectionChange, WifiNetwork } from 'capacitor-wifi-manager';
 
 const options: ConnectOptions = { ssid: 'Guest Wi-Fi' };
 const result: { networks: WifiNetwork[] } = await WifiManager.scan();
