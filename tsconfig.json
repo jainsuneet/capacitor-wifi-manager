@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "declaration": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "outDir": "dist/esm",
+    "strict": true,
+    "target": "ES2017",
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"]
+}

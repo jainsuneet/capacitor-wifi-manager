@@ -1,0 +1,58 @@
+{
+  "name": "capacitor-wifi-manager",
+  "version": "4.0.0",
+  "description": "Native Wi-Fi management for Capacitor on Android and iOS",
+  "main": "dist/plugin.cjs.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/definitions.d.ts",
+  "unpkg": "dist/plugin.js",
+  "files": [
+    "android/",
+    "ios/Package.swift",
+    "ios/Sources/",
+    "dist/",
+    "WifiManager.podspec"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && rollup -c",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jainsuneet/capacitor-wifi-manager.git"
+  },
+  "author": {
+    "name": "Suneet Jain",
+    "email": "suneetjain@outlook.de"
+  },
+  "license": "Apache 2.0",
+  "bugs": {
+    "url": "https://github.com/jainsuneet/capacitor-wifi-manager/issues"
+  },
+  "homepage": "https://github.com/jainsuneet/capacitor-wifi-manager#readme",
+  "keywords": [
+    "capacitor",
+    "capacitor-plugin",
+    "wifi",
+    "network"
+  ],
+  "peerDependencies": {
+    "@capacitor/core": ">=8.0.0 <9.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/core": "^8.0.0",
+    "@rollup/plugin-node-resolve": "^15.0.0",
+    "@rollup/plugin-typescript": "^12.0.0",
+    "rollup": "^4.0.0",
+    "tslib": "^2.0.0",
+    "typescript": "^5.0.0"
+  },
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    },
+    "android": {
+      "src": "android"
+    }
+  }
+}
