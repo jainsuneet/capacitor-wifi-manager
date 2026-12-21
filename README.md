@@ -28,11 +28,16 @@ Wi-Fi behavior must be verified on physical devices. Simulators can compile the 
 
 ## Availability and installation
 
-**The package is not currently published to the npm registry.** Until an npm release is available, build a local package tarball from the GitHub repository and install that tarball in your app.
+Install the plugin from npm in the Capacitor app workspace that contains `@capacitor/core` and `capacitor.config.*`:
 
-### Build the local package
+```sh
+npm install capacitor-wifi-manager
+npx cap sync
+```
 
-Use Node.js 22 or later for the Capacitor 8 CLI and package tooling.
+`npx cap sync` copies the plugin into the native projects and updates native dependencies. Run it again after changing the plugin version or adding a native platform. Do not run `npx cap add` for a platform that already exists.
+
+Use Node.js 22 or later for the Capacitor 8 CLI and package tooling. To install an unpublished development build from a local checkout instead, build a tarball in the plugin repository:
 
 ```sh
 git clone https://github.com/jainsuneet/capacitor-wifi-manager.git
@@ -43,22 +48,7 @@ npm run build
 npm pack
 ```
 
-This creates `capacitor-wifi-manager-4.0.0.tgz` in the repository directory. Install it from your Capacitor app's root directory; adjust the relative path for your folder layout:
-
-```sh
-cd /path/to/my-capacitor-app
-npm install ../capacitor-wifi-manager/capacitor-wifi-manager-4.0.0.tgz
-npx cap sync
-```
-
-`npx cap sync` copies the plugin into the native projects and updates native dependencies. Run it again after changing the plugin version or adding a native platform. Do not run `npx cap add` for a platform that already exists.
-
-When the package is published to npm, the install step will become:
-
-```sh
-npm install capacitor-wifi-manager
-npx cap sync
-```
+Then install the generated `.tgz` from your app workspace and run `npx cap sync`.
 
 ### Framework integration
 

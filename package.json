@@ -1,6 +1,6 @@
 {
   "name": "capacitor-wifi-manager",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Native Wi-Fi management for Capacitor on Android and iOS",
   "main": "dist/plugin.cjs.js",
   "module": "dist/esm/index.js",
