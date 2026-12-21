@@ -101,6 +101,17 @@ Resolves with `{ bssid }` when the current access point identifier is available.
 
 Resolves with `{ ip, subnet }` for the current Wi-Fi IPv4 interface. `subnet` is the IPv4 netmask, for example `255.255.255.0`. It rejects with `NETWORK_INFO_UNAVAILABLE` when no Wi-Fi IPv4 address is available.
 
+### `getCapabilities()`
+
+Returns the current platform, `supportedOperations`, `unsupportedOperations`, runtime permission states, and required app capabilities. Android permission states are `granted`, `denied`, `prompt`, `prompt-with-rationale`, or `not-required`. iOS reports the current location authorization state and lists **Hotspot Configuration** and **Access Wi-Fi Information** as required capabilities. iOS does not provide an API to inspect whether those entitlements are enabled, so `appCapabilitiesVerifiable` is `false`; check them in the containing app's Xcode target.
+
+```ts
+const capabilities = await WifiManager.getCapabilities();
+if (capabilities.unsupportedOperations.includes('scan')) {
+  console.log('Nearby Wi-Fi scanning is unavailable on this platform');
+}
+```
+
 ### `isWifiEnabled()`
 
 Android only. Resolves with `{ enabled: boolean }` indicating the Wi-Fi radio state. iOS does not expose a public API for querying this state and rejects with code `UNSUPPORTED`.
@@ -128,9 +139,11 @@ const listener = await WifiManager.addListener('wifiConnectionChange', ({ connec
 await listener.remove();
 ```
 
-### `scan()` (Android only)
+### `scan({ timeoutMs? })` (Android only)
 
-Requests location permission if needed, asks Android to refresh scan results, then resolves with `{ networks, scanRequested }`. Android may throttle scans; `scanRequested` reports whether the refresh request was accepted, not whether fresh results have arrived. Each result includes `ageMs`, the age of that cached or refreshed result when returned. A scan result has this shape:
+Requests location permission if needed, asks Android to refresh scan results, and waits for Android's scan-results broadcast. The default timeout is 10000 ms, clamped to 1000–30000 ms. It resolves with `{ networks, scanRequested, resultsFresh, timedOut, status, durationMs }`. `status` is `fresh`, `cached`, `timed-out`, or `request-rejected`. A fresh result means Android reported updated results in the broadcast; a timed-out or rejected request returns the most recently available results. Concurrent scans reject with `SCAN_IN_PROGRESS`.
+
+Android may throttle scans. `scanRequested` reports whether Android accepted the refresh request, not whether the radio scan completed. Each result includes `ageMs`, the age of that cached or refreshed result when returned. A scan result has this shape:
 
 ```ts
 interface WifiNetwork {
@@ -189,13 +202,15 @@ Catch rejected promises and inspect the Capacitor error's `code` and `message` p
 | `CONNECT_FAILED` | The platform could not complete the connection request. |
 | `SSID_UNAVAILABLE` / `BSSID_UNAVAILABLE` | The current network identifier is unavailable or hidden by the OS. |
 | `NETWORK_INFO_UNAVAILABLE` | iOS could not provide current network information; check capabilities and device settings. |
+| `SCAN_IN_PROGRESS` | An Android scan is already waiting for completion. |
+| `SCAN_FAILED` / `SCAN_CANCELLED` | Android could not start the scan or the plugin was destroyed before completion. |
 | `UNSUPPORTED` | The operating system does not expose the requested public API. |
 
 Error messages and availability can vary by OS version and device policy. A resolved connection request does not verify internet connectivity.
 
 ## TypeScript
 
-The package exports `WifiManagerPlugin`, `ConnectOptions`, `NetworkIdentifier`, `WifiNetwork`, `WifiInfo`, `WifiConnectionChange`, `InternetCheckOptions`, and `InternetCheckResult` types:
+The package exports `WifiManagerPlugin`, `ConnectOptions`, `NetworkIdentifier`, `WifiNetwork`, `WifiInfo`, `WifiConnectionChange`, `InternetCheckOptions`, `InternetCheckResult`, `WifiCapabilities`, `WifiPermissionState`, `WifiScanOptions`, and `WifiScanResult` types:
 
 ```ts
 import { WifiManager } from 'capacitor-wifi-manager';

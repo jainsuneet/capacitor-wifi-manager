@@ -1,7 +1,10 @@
 package com.wifimanager.capacitor;
 
 import android.Manifest;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
@@ -14,10 +17,13 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -34,6 +40,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(
     name = "WifiManager",
@@ -55,6 +62,12 @@ public class WifiManagerPlugin extends Plugin {
     private Boolean lastWifiConnected;
     private final Set<Network> observedWifiNetworks = ConcurrentHashMap.newKeySet();
     private final ExecutorService networkExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean scanInProgress = new AtomicBoolean(false);
+    private BroadcastReceiver activeScanReceiver;
+    private Runnable activeScanTimeout;
+    private AtomicBoolean activeScanFinished;
+    private PluginCall activeScanCall;
 
     @Override
     public void load() {
@@ -310,6 +323,52 @@ public class WifiManagerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getCapabilities(PluginCall call) {
+        JSArray supportedOperations = new JSArray();
+        supportedOperations.put("connect");
+        supportedOperations.put("disconnect");
+        supportedOperations.put("getConnectedSSID");
+        supportedOperations.put("getConnectedBSSID");
+        supportedOperations.put("getWifiInfo");
+        supportedOperations.put("isWifiEnabled");
+        supportedOperations.put("scan");
+        supportedOperations.put("checkInternetAccess");
+        supportedOperations.put("wifiConnectionChange");
+
+        JSArray unsupportedOperations = new JSArray();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            supportedOperations.put("wpa3");
+        } else {
+            unsupportedOperations.put("wpa3");
+        }
+
+        JSObject permissions = new JSObject();
+        permissions.put("location", getPermissionStateName("wifi"));
+        permissions.put(
+            "nearbyWifi",
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? getPermissionStateName("nearby") : "not-required"
+        );
+
+        JSObject result = new JSObject();
+        result.put("platform", "android");
+        result.put("supportedOperations", supportedOperations);
+        result.put("unsupportedOperations", unsupportedOperations);
+        result.put("permissions", permissions);
+        result.put("requiredAppCapabilities", new JSArray());
+        result.put("appCapabilitiesVerifiable", true);
+        call.resolve(result);
+    }
+
+    private String getPermissionStateName(String alias) {
+        PermissionState state = getPermissionState(alias);
+        if (state == PermissionState.GRANTED) return "granted";
+        if (state == PermissionState.DENIED) return "denied";
+        if (state == PermissionState.PROMPT_WITH_RATIONALE) return "prompt-with-rationale";
+        if (state == PermissionState.PROMPT) return "prompt";
+        return "unknown";
+    }
+
+    @PluginMethod
     public void checkInternetAccess(PluginCall call) {
         String value = call.getString("url");
         final URL url;
@@ -399,24 +458,139 @@ public class WifiManagerPlugin extends Plugin {
 
     @SuppressWarnings("deprecation")
     private void resolveScanResults(PluginCall call) {
-        boolean scanRequested = wifiManager.startScan();
-        List<ScanResult> scanResults = wifiManager.getScanResults();
-        JSArray networks = new JSArray();
-        long nowMicros = SystemClock.elapsedRealtimeNanos() / 1000;
-        for (ScanResult scanResult : scanResults) {
-            JSObject network = new JSObject();
-            network.put("SSID", scanResult.SSID);
-            network.put("BSSID", scanResult.BSSID);
-            network.put("level", scanResult.level);
-            network.put("frequency", scanResult.frequency);
-            network.put("capabilities", scanResult.capabilities);
-            network.put("ageMs", Math.max(0, (nowMicros - scanResult.timestamp) / 1000));
-            networks.put(network);
+        if (!scanInProgress.compareAndSet(false, true)) {
+            call.reject("A Wi-Fi scan is already in progress", "SCAN_IN_PROGRESS");
+            return;
         }
-        JSObject result = new JSObject();
-        result.put("networks", networks);
-        result.put("scanRequested", scanRequested);
-        call.resolve(result);
+
+        int timeoutMs = Math.max(1000, Math.min(call.getInt("timeoutMs", 10000), 30000));
+        Context context = getContext().getApplicationContext();
+        long startedAt = SystemClock.elapsedRealtime();
+        AtomicBoolean finished = new AtomicBoolean(false);
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context receiverContext, Intent intent) {
+                boolean resultsFresh = intent != null && intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false);
+                completeScan(call, context, this, activeScanTimeout, finished, true, resultsFresh, false, null, startedAt);
+            }
+        };
+        Runnable[] timeoutHolder = new Runnable[1];
+        timeoutHolder[0] = () -> completeScan(
+            call,
+            context,
+            receiver,
+            timeoutHolder[0],
+            finished,
+            true,
+            false,
+            true,
+            null,
+            startedAt
+        );
+        activeScanReceiver = receiver;
+        activeScanTimeout = timeoutHolder[0];
+        activeScanFinished = finished;
+        activeScanCall = call;
+
+        try {
+            IntentFilter filter = new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                context.registerReceiver(receiver, filter);
+            }
+        } catch (RuntimeException exception) {
+            scanInProgress.set(false);
+            clearActiveScan(receiver, finished);
+            call.reject("Unable to listen for Android Wi-Fi scan results", "SCAN_FAILED");
+            return;
+        }
+
+        try {
+            boolean scanRequested = wifiManager.startScan();
+            if (!scanRequested) {
+                completeScan(call, context, receiver, timeoutHolder[0], finished, false, false, false, null, startedAt);
+                return;
+            }
+            mainHandler.postDelayed(timeoutHolder[0], timeoutMs);
+        } catch (RuntimeException exception) {
+            completeScan(
+                call,
+                context,
+                receiver,
+                timeoutHolder[0],
+                finished,
+                false,
+                false,
+                false,
+                "Unable to start Android Wi-Fi scan",
+                startedAt
+            );
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void completeScan(
+        PluginCall call,
+        Context context,
+        BroadcastReceiver receiver,
+        Runnable timeout,
+        AtomicBoolean finished,
+        boolean scanRequested,
+        boolean resultsFresh,
+        boolean timedOut,
+        String failure,
+        long startedAt
+    ) {
+        if (!finished.compareAndSet(false, true)) return;
+        if (timeout != null) mainHandler.removeCallbacks(timeout);
+        try {
+            context.unregisterReceiver(receiver);
+        } catch (IllegalArgumentException ignored) {
+            // The receiver may already have been unregistered during teardown.
+        }
+        clearActiveScan(receiver, finished);
+        scanInProgress.set(false);
+
+        if (failure != null) {
+            call.reject(failure, "SCAN_FAILED");
+            return;
+        }
+
+        try {
+            List<ScanResult> scanResults = wifiManager.getScanResults();
+            JSArray networks = new JSArray();
+            long nowMicros = SystemClock.elapsedRealtimeNanos() / 1000;
+            for (ScanResult scanResult : scanResults) {
+                JSObject network = new JSObject();
+                network.put("SSID", scanResult.SSID);
+                network.put("BSSID", scanResult.BSSID);
+                network.put("level", scanResult.level);
+                network.put("frequency", scanResult.frequency);
+                network.put("capabilities", scanResult.capabilities);
+                network.put("ageMs", Math.max(0, (nowMicros - scanResult.timestamp) / 1000));
+                networks.put(network);
+            }
+            String status = timedOut ? "timed-out" : !scanRequested ? "request-rejected" : resultsFresh ? "fresh" : "cached";
+            JSObject result = new JSObject();
+            result.put("networks", networks);
+            result.put("scanRequested", scanRequested);
+            result.put("resultsFresh", resultsFresh);
+            result.put("timedOut", timedOut);
+            result.put("status", status);
+            result.put("durationMs", SystemClock.elapsedRealtime() - startedAt);
+            call.resolve(result);
+        } catch (SecurityException exception) {
+            call.reject("Wi-Fi scan permission is no longer available", "PERMISSION_DENIED");
+        }
+    }
+
+    private void clearActiveScan(BroadcastReceiver receiver, AtomicBoolean finished) {
+        if (activeScanReceiver != receiver) return;
+        activeScanReceiver = null;
+        activeScanTimeout = null;
+        activeScanCall = null;
+        activeScanFinished = null;
     }
 
     private String quote(String value) {
@@ -432,6 +606,22 @@ public class WifiManagerPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (activeScanFinished != null && activeScanFinished.compareAndSet(false, true)) {
+            if (activeScanTimeout != null) mainHandler.removeCallbacks(activeScanTimeout);
+            if (activeScanReceiver != null) {
+                try {
+                    getContext().getApplicationContext().unregisterReceiver(activeScanReceiver);
+                } catch (IllegalArgumentException ignored) {
+                    // The receiver may already have been unregistered.
+                }
+            }
+            if (activeScanCall != null) activeScanCall.reject("Plugin was destroyed during Wi-Fi scan", "SCAN_CANCELLED");
+            activeScanReceiver = null;
+            activeScanTimeout = null;
+            activeScanFinished = null;
+            activeScanCall = null;
+            scanInProgress.set(false);
+        }
         disconnectActiveRequest();
         if (wifiNetworkCallback != null) {
             try {

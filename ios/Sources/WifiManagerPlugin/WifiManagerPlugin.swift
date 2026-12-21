@@ -1,4 +1,5 @@
 import Capacitor
+import CoreLocation
 import Darwin
 import Foundation
 import Network
@@ -18,6 +19,7 @@ public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getConnectedSSID", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getConnectedBSSID", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getWifiInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCapabilities", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "isWifiEnabled", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "scan", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "checkInternetAccess", returnType: CAPPluginReturnPromise),
@@ -141,6 +143,40 @@ public class WifiManagerPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         call.reject("No IPv4 information is available for Wi-Fi", "NETWORK_INFO_UNAVAILABLE")
+    }
+
+    @objc func getCapabilities(_ call: CAPPluginCall) {
+        let locationPermission: String
+        switch CLLocationManager().authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            locationPermission = "granted"
+        case .denied, .restricted:
+            locationPermission = "denied"
+        case .notDetermined:
+            locationPermission = "prompt"
+        @unknown default:
+            locationPermission = "unknown"
+        }
+
+        call.resolve([
+            "platform": "ios",
+            "supportedOperations": [
+                "connect",
+                "disconnect",
+                "getConnectedSSID",
+                "getConnectedBSSID",
+                "getWifiInfo",
+                "checkInternetAccess",
+                "wifiConnectionChange"
+            ],
+            "unsupportedOperations": ["scan", "isWifiEnabled", "wpa3"],
+            "permissions": [
+                "location": locationPermission,
+                "nearbyWifi": "not-required"
+            ],
+            "requiredAppCapabilities": ["Hotspot Configuration", "Access Wi-Fi Information"],
+            "appCapabilitiesVerifiable": false
+        ])
     }
 
     private func ipv4String(_ address: UnsafeMutablePointer<sockaddr>) -> String {
