@@ -1,6 +1,6 @@
 {
   "name": "capacitor-wifi-manager",
-  "version": "4.0.1",
+  "version": "4.0.2",
   "description": "Native Wi-Fi management for Capacitor on Android and iOS",
   "main": "dist/plugin.cjs.js",
   "module": "dist/esm/index.js",
@@ -9,7 +9,7 @@
   "files": [
     "android/build.gradle",
     "android/src/",
-    "ios/Package.swift",
+    "Package.swift",
     "ios/Sources/",
     "dist/",
     "WifiManager.podspec"

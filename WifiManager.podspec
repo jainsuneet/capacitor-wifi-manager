@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name = 'WifiManager'
-  s.version = '4.0.0'
+  s.version = '4.0.2'
   s.summary = 'Native Wi-Fi management for Capacitor on Android and iOS'
   s.license = { :type => 'Apache-2.0', :file => 'LICENSE' }
   s.author = { 'Suneet Jain' => 'suneetjain@outlook.de' }

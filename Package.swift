@@ -2,10 +2,10 @@
 import PackageDescription
 
 let package = Package(
-    name: "WifiManagerPlugin",
+    name: "CapacitorWifiManager",
     platforms: [.iOS(.v15)],
     products: [
-        .library(name: "WifiManagerPlugin", targets: ["WifiManagerPlugin"])
+        .library(name: "CapacitorWifiManager", targets: ["WifiManagerPlugin"])
     ],
     dependencies: [
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0")
@@ -16,7 +16,8 @@ let package = Package(
             dependencies: [
                 .product(name: "Capacitor", package: "capacitor-swift-pm"),
                 .product(name: "Cordova", package: "capacitor-swift-pm")
-            ]
+            ],
+            path: "ios/Sources/WifiManagerPlugin"
         )
     ]
 )
